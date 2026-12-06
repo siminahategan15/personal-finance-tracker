@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -68,8 +69,12 @@ func run() error {
 
 	mux.HandleFunc("POST /reset", func(w http.ResponseWriter, r *http.Request) {
 		state.mu.Lock()
-		state.store.Reset()
+		err := state.store.Reset()
 		state.mu.Unlock()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "storage_error", err.Error())
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 
@@ -102,7 +107,11 @@ func run() error {
 	})
 
 	mux.HandleFunc("GET /transactions/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id := strings.TrimPrefix(r.URL.Path, "/transactions/")
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil || id < 1 {
+			writeError(w, http.StatusBadRequest, "invalid_id", "transaction ID must be a positive integer")
+			return
+		}
 		tx, ok := state.store.GetTransaction(id)
 		if !ok {
 			writeError(w, http.StatusNotFound, "not_found", "transaction not found")
@@ -112,8 +121,17 @@ func run() error {
 	})
 
 	mux.HandleFunc("DELETE /transactions/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id := strings.TrimPrefix(r.URL.Path, "/transactions/")
-		if !state.store.DeleteTransaction(id) {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil || id < 1 {
+			writeError(w, http.StatusBadRequest, "invalid_id", "transaction ID must be a positive integer")
+			return
+		}
+		deleted, err := state.store.DeleteTransaction(id)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "storage_error", err.Error())
+			return
+		}
+		if !deleted {
 			writeError(w, http.StatusNotFound, "not_found", "transaction not found")
 			return
 		}
