@@ -5,13 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
@@ -22,9 +24,22 @@ import (
 var started = time.Now()
 
 type appState struct {
-	mu    sync.Mutex
 	store *finance.Store
 }
+
+type createTransactionRequest struct {
+	Date        string        `json:"date"`
+	Amount      finance.Money `json:"amount"`
+	Description string        `json:"description"`
+	Category    string        `json:"category"`
+}
+
+const (
+	studentName   = "Simina Hategan"
+	studentGroup  = "dmwd"
+	projectTitle  = "Personal Finance Tracker"
+	projectNumber = 2
+)
 
 func main() {
 	if err := run(); err != nil {
@@ -43,6 +58,30 @@ func run() error {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	store := finance.NewStore("data/transactions.json")
 	state := &appState{store: store}
+
+	srv := &http.Server{Addr: ":8080", Handler: newHandler(state), ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	errCh := make(chan error, 1)
+	go func() {
+		log.Info("listening", "addr", srv.Addr, "commit", version.Current().Commit)
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errCh <- err
+		}
+	}()
+
+	select {
+	case err := <-errCh:
+		return err
+	case <-ctx.Done():
+		log.Info("shutting down")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return srv.Shutdown(shutdownCtx)
+	}
+}
+
+func newHandler(state *appState) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /version", func(w http.ResponseWriter, r *http.Request) {
@@ -62,16 +101,20 @@ func run() error {
 		fmt.Fprintf(w, `<!doctype html><html lang="en"><meta charset="utf-8">
 <title>%s</title><body>
 <h1>%s</h1>
-<p>Personal Finance Tracker</p>
-<p>Track income, expenses, and monthly balances.</p>
-</body></html>`, version.Current().App, version.Current().App)
+<p>%s, group %s</p>
+<p>Project %d: %s</p>
+</body></html>`,
+			html.EscapeString(version.Current().App),
+			html.EscapeString(version.Current().App),
+			html.EscapeString(studentName),
+			html.EscapeString(studentGroup),
+			projectNumber,
+			html.EscapeString(projectTitle),
+		)
 	})
 
 	mux.HandleFunc("POST /reset", func(w http.ResponseWriter, r *http.Request) {
-		state.mu.Lock()
-		err := state.store.Reset()
-		state.mu.Unlock()
-		if err != nil {
+		if err := state.store.Reset(); err != nil {
 			writeError(w, http.StatusInternalServerError, "storage_error", err.Error())
 			return
 		}
@@ -79,27 +122,72 @@ func run() error {
 	})
 
 	mux.HandleFunc("GET /transactions", func(w http.ResponseWriter, r *http.Request) {
-		category := r.URL.Query().Get("category")
-		items := state.store.ListTransactions()
-		if category != "" {
-			filtered := make([]finance.Transaction, 0)
-			for _, tx := range items {
-				if strings.EqualFold(tx.Category, category) {
-					filtered = append(filtered, tx)
-				}
-			}
-			items = filtered
+		query := r.URL.Query()
+		from, to := query.Get("from"), query.Get("to")
+		if from != "" && !validDate(from) {
+			writeError(w, http.StatusBadRequest, "invalid_date", "from must be a valid date in YYYY-MM-DD format")
+			return
 		}
-		writeJSON(w, http.StatusOK, items)
+		if to != "" && !validDate(to) {
+			writeError(w, http.StatusBadRequest, "invalid_date", "to must be a valid date in YYYY-MM-DD format")
+			return
+		}
+		if from != "" && to != "" && from > to {
+			writeError(w, http.StatusBadRequest, "invalid_date_range", "from must not be after to")
+			return
+		}
+
+		category, search := query.Get("category"), strings.ToLower(query.Get("q"))
+		items := state.store.ListTransactions()
+		filtered := make([]finance.Transaction, 0, len(items))
+		for _, tx := range items {
+			if from != "" && tx.Date < from {
+				continue
+			}
+			if to != "" && tx.Date > to {
+				continue
+			}
+			if category != "" && !strings.EqualFold(tx.Category, category) {
+				continue
+			}
+			if search != "" && !strings.Contains(strings.ToLower(tx.Description), search) {
+				continue
+			}
+			filtered = append(filtered, tx)
+		}
+		sort.Slice(filtered, func(i, j int) bool {
+			if filtered[i].Date != filtered[j].Date {
+				return filtered[i].Date > filtered[j].Date
+			}
+			if !filtered[i].CreatedAt.Equal(filtered[j].CreatedAt) {
+				return filtered[i].CreatedAt.After(filtered[j].CreatedAt)
+			}
+			return filtered[i].ID > filtered[j].ID
+		})
+		writeJSON(w, http.StatusOK, filtered)
 	})
 
 	mux.HandleFunc("POST /transactions", func(w http.ResponseWriter, r *http.Request) {
-		var tx finance.Transaction
-		if err := json.NewDecoder(r.Body).Decode(&tx); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_json", "request body must be valid JSON")
+		var input createTransactionRequest
+		if err := decodeJSON(r, &input); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
 			return
 		}
-		if err := state.store.AddTransaction(tx); err != nil {
+		if !validDate(input.Date) {
+			writeError(w, http.StatusBadRequest, "invalid_transaction", "date must be a valid date in YYYY-MM-DD format")
+			return
+		}
+		category := strings.TrimSpace(input.Category)
+		if category == "" {
+			category = "uncategorised"
+		}
+		tx, err := state.store.AddTransaction(finance.Transaction{
+			Amount:      input.Amount,
+			Category:    category,
+			Description: input.Description,
+			Date:        input.Date,
+		})
+		if err != nil {
 			writeError(w, http.StatusBadRequest, "invalid_transaction", err.Error())
 			return
 		}
@@ -152,26 +240,28 @@ func run() error {
 		writeJSON(w, http.StatusOK, state.store.Categories())
 	})
 
-	srv := &http.Server{Addr: ":8080", Handler: mux, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 60 * time.Second}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	errCh := make(chan error, 1)
-	go func() {
-		log.Info("listening", "addr", srv.Addr, "commit", version.Current().Commit)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			errCh <- err
-		}
-	}()
+	return mux
+}
 
-	select {
-	case err := <-errCh:
+func decodeJSON(r *http.Request, destination any) error {
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(destination); err != nil {
 		return err
-	case <-ctx.Done():
-		log.Info("shutting down")
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		return srv.Shutdown(shutdownCtx)
 	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return errors.New("request body must contain a single JSON value")
+		}
+		return err
+	}
+	return nil
+}
+
+func validDate(value string) bool {
+	date, err := time.Parse("2006-01-02", value)
+	return err == nil && date.Format("2006-01-02") == value
 }
 
 func writeJSON(w http.ResponseWriter, status int, body any) {

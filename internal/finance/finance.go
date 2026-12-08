@@ -251,15 +251,15 @@ func (s *Store) DeleteTransaction(id int64) (bool, error) {
 	return false, nil
 }
 
-func (s *Store) AddTransaction(tx Transaction) error {
+func (s *Store) AddTransaction(tx Transaction) (Transaction, error) {
 	if tx.Amount == 0 {
-		return errors.New("amount must not be zero")
+		return Transaction{}, errors.New("amount must not be zero")
 	}
 	if strings.TrimSpace(tx.Category) == "" {
-		return errors.New("category is required")
+		return Transaction{}, errors.New("category is required")
 	}
 	if strings.TrimSpace(tx.Description) == "" {
-		return errors.New("description is required")
+		return Transaction{}, errors.New("description is required")
 	}
 	if strings.TrimSpace(tx.Date) == "" {
 		tx.Date = time.Now().Format("2006-01-02")
@@ -271,7 +271,7 @@ func (s *Store) AddTransaction(tx Transaction) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.nextID <= 0 {
-		return errors.New("transaction ID space is exhausted")
+		return Transaction{}, errors.New("transaction ID space is exhausted")
 	}
 	tx.ID = s.nextID
 	s.nextID++
@@ -279,9 +279,9 @@ func (s *Store) AddTransaction(tx Transaction) error {
 	if err := s.saveLocked(); err != nil {
 		s.transactions = s.transactions[:len(s.transactions)-1]
 		s.nextID = tx.ID
-		return err
+		return Transaction{}, err
 	}
-	return nil
+	return tx, nil
 }
 
 func (s *Store) Summary(month string) Summary {

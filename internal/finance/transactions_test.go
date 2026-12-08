@@ -86,7 +86,7 @@ func TestNewStore(t *testing.T) {
 func TestPersistsTransactionsAndNextID(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "transactions.json")
 	store := NewStore(path)
-	if err := store.AddTransaction(Transaction{
+	if _, err := store.AddTransaction(Transaction{
 		ID:          99,
 		Amount:      money(t, "0.10"),
 		Category:    "salary",
@@ -107,7 +107,7 @@ func TestPersistsTransactionsAndNextID(t *testing.T) {
 	if first.ID != 1 {
 		t.Fatalf("ID = %d, want server-assigned ID 1", first.ID)
 	}
-	if err := loaded.AddTransaction(Transaction{
+	if _, err := loaded.AddTransaction(Transaction{
 		Amount:      money(t, "0.20"),
 		Category:    "salary",
 		Description: "Second pay",
@@ -130,7 +130,7 @@ func TestAddTransactionAssignsIDsAndValidates(t *testing.T) {
 		Date:        "2026-11-07",
 	}
 
-	if err := store.AddTransaction(transaction); err != nil {
+	if _, err := store.AddTransaction(transaction); err != nil {
 		t.Fatalf("AddTransaction: %v", err)
 	}
 	list := store.ListTransactions()
@@ -139,7 +139,7 @@ func TestAddTransactionAssignsIDsAndValidates(t *testing.T) {
 	}
 
 	transaction.Amount = 0
-	if err := store.AddTransaction(transaction); err == nil {
+	if _, err := store.AddTransaction(transaction); err == nil {
 		t.Fatal("AddTransaction accepted a zero amount")
 	}
 }
@@ -151,7 +151,7 @@ func TestSummaryUsesExactSignedAmounts(t *testing.T) {
 		{Amount: money(t, "-0.20"), Category: "food", Description: "Expense", Date: "2026-11-03"},
 	}
 	for _, tx := range transactions {
-		if err := store.AddTransaction(tx); err != nil {
+		if _, err := store.AddTransaction(tx); err != nil {
 			t.Fatalf("AddTransaction: %v", err)
 		}
 	}
@@ -175,7 +175,7 @@ func TestDeleteAndResetPersistChanges(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "transactions.json")
 	store := NewStore(path)
 	for _, description := range []string{"First", "Second"} {
-		if err := store.AddTransaction(Transaction{
+		if _, err := store.AddTransaction(Transaction{
 			Amount:      money(t, "1.00"),
 			Category:    "other",
 			Description: description,
@@ -202,7 +202,7 @@ func TestDeleteAndResetPersistChanges(t *testing.T) {
 	if len(NewStore(path).ListTransactions()) != 0 {
 		t.Fatal("Reset did not persist an empty store")
 	}
-	if err := store.AddTransaction(Transaction{
+	if _, err := store.AddTransaction(Transaction{
 		Amount:      money(t, "1.00"),
 		Category:    "other",
 		Description: "After reset",
@@ -219,7 +219,7 @@ func TestFailedPersistenceRollsBackMutations(t *testing.T) {
 	parent := filepath.Join(t.TempDir(), "store")
 	path := filepath.Join(parent, "transactions.json")
 	store := NewStore(path)
-	if err := store.AddTransaction(Transaction{
+	if _, err := store.AddTransaction(Transaction{
 		Amount:      money(t, "1.00"),
 		Category:    "other",
 		Description: "Keep me",

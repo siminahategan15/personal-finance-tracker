@@ -1,0 +1,212 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"atad-project/internal/finance"
+)
+
+func testHandler(t *testing.T) http.Handler {
+	t.Helper()
+	store := finance.NewStore(filepath.Join(t.TempDir(), "transactions.json"))
+	return newHandler(&appState{store: store})
+}
+
+func request(handler http.Handler, method, path, body string) *httptest.ResponseRecorder {
+	recorder := httptest.NewRecorder()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	handler.ServeHTTP(recorder, req)
+	return recorder
+}
+
+func TestPostTransactionAssignsIDAndDefaultsCategory(t *testing.T) {
+	handler := testHandler(t)
+	response := request(handler, http.MethodPost, "/transactions", `{
+		"date":"2026-11-07",
+		"amount":"-0.10",
+		"description":"Coffee"
+	}`)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want %d: %s", response.Code, http.StatusCreated, response.Body)
+	}
+
+	var transaction finance.Transaction
+	if err := json.Unmarshal(response.Body.Bytes(), &transaction); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if transaction.ID != 1 {
+		t.Fatalf("ID = %d, want 1", transaction.ID)
+	}
+	if transaction.Amount != -10 {
+		t.Fatalf("amount = %s, want -0.10", transaction.Amount)
+	}
+	if transaction.Category != "uncategorised" {
+		t.Fatalf("category = %q, want uncategorised", transaction.Category)
+	}
+
+	getResponse := request(handler, http.MethodGet, "/transactions/1", "")
+	if getResponse.Code != http.StatusOK {
+		t.Fatalf("GET status = %d, want %d", getResponse.Code, http.StatusOK)
+	}
+}
+
+func TestPostTransactionRejectsInvalidRequests(t *testing.T) {
+	handler := testHandler(t)
+	tests := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "invalid JSON",
+			body: `{"date":`,
+		},
+		{
+			name: "numeric amount",
+			body: `{"date":"2026-11-07","amount":0.10,"description":"Coffee"}`,
+		},
+		{
+			name: "invalid date",
+			body: `{"date":"2026-02-30","amount":"0.10","description":"Coffee"}`,
+		},
+		{
+			name: "zero amount",
+			body: `{"date":"2026-11-07","amount":"0.00","description":"Coffee"}`,
+		},
+		{
+			name: "unknown field",
+			body: `{"date":"2026-11-07","amount":"0.10","description":"Coffee","type":"income"}`,
+		},
+		{
+			name: "multiple JSON values",
+			body: `{"date":"2026-11-07","amount":"0.10","description":"Coffee"} {}`,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			response := request(handler, http.MethodPost, "/transactions", test.body)
+			if response.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want %d: %s", response.Code, http.StatusBadRequest, response.Body)
+			}
+			var body map[string]string
+			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode error response: %v", err)
+			}
+			if body["error"] == "" || body["message"] == "" {
+				t.Fatalf("error response missing required fields: %#v", body)
+			}
+		})
+	}
+}
+
+func TestGetTransactionsFiltersAndSortsNewestFirst(t *testing.T) {
+	store := finance.NewStore()
+	transactions := []finance.Transaction{
+		{Date: "2026-04-02", Amount: -100, Category: "food", Description: "Coffee"},
+		{Date: "2026-04-10", Amount: -200, Category: "food", Description: "Coffee shop"},
+		{Date: "2026-04-11", Amount: -300, Category: "groceries", Description: "Groceries"},
+	}
+	for _, transaction := range transactions {
+		if _, err := store.AddTransaction(transaction); err != nil {
+			t.Fatalf("AddTransaction: %v", err)
+		}
+	}
+	handler := newHandler(&appState{store: store})
+
+	response := request(handler, http.MethodGet, "/transactions", "")
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", response.Code, http.StatusOK)
+	}
+	var all []finance.Transaction
+	if err := json.Unmarshal(response.Body.Bytes(), &all); err != nil {
+		t.Fatalf("decode transactions: %v", err)
+	}
+	if len(all) != 3 || all[0].ID != 3 || all[1].ID != 2 || all[2].ID != 1 {
+		t.Fatalf("transactions are not newest first: %#v", all)
+	}
+
+	response = request(handler, http.MethodGet, "/transactions?from=2026-04-05&to=2026-04-30&category=FOOD&q=COFFEE", "")
+	if response.Code != http.StatusOK {
+		t.Fatalf("filtered status = %d, want %d", response.Code, http.StatusOK)
+	}
+	var filtered []finance.Transaction
+	if err := json.Unmarshal(response.Body.Bytes(), &filtered); err != nil {
+		t.Fatalf("decode filtered transactions: %v", err)
+	}
+	if len(filtered) != 1 || filtered[0].ID != 2 {
+		t.Fatalf("filtered transactions = %#v, want only ID 2", filtered)
+	}
+}
+
+func TestGetTransactionsRejectsInvalidDateRanges(t *testing.T) {
+	handler := testHandler(t)
+	for _, path := range []string{
+		"/transactions?from=2026-02-30",
+		"/transactions?to=not-a-date",
+		"/transactions?from=2026-04-10&to=2026-04-01",
+	} {
+		response := request(handler, http.MethodGet, path, "")
+		if response.Code != http.StatusBadRequest {
+			t.Errorf("%s: status = %d, want %d", path, response.Code, http.StatusBadRequest)
+		}
+	}
+}
+
+func TestCommonRoutesAndResetContract(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "transactions.json")
+	store := finance.NewStore(path)
+	if _, err := store.AddTransaction(finance.Transaction{
+		Amount:      -100,
+		Category:    "food",
+		Description: "Lunch",
+		Date:        "2026-11-07",
+	}); err != nil {
+		t.Fatalf("AddTransaction: %v", err)
+	}
+	handler := newHandler(&appState{store: store})
+
+	health := request(handler, http.MethodGet, "/health", "")
+	if health.Code != http.StatusOK {
+		t.Fatalf("/health status = %d, want %d", health.Code, http.StatusOK)
+	}
+	var healthBody struct {
+		Status        string `json:"status"`
+		UptimeSeconds int    `json:"uptime_seconds"`
+	}
+	if err := json.Unmarshal(health.Body.Bytes(), &healthBody); err != nil {
+		t.Fatalf("decode health response: %v", err)
+	}
+	if healthBody.Status != "ok" || healthBody.UptimeSeconds < 0 {
+		t.Fatalf("unexpected health response: %#v", healthBody)
+	}
+
+	versionResponse := request(handler, http.MethodGet, "/version", "")
+	var versionBody map[string]string
+	if err := json.Unmarshal(versionResponse.Body.Bytes(), &versionBody); err != nil {
+		t.Fatalf("decode version response: %v", err)
+	}
+	for _, field := range []string{"app", "version", "commit", "built_at"} {
+		if versionBody[field] == "" {
+			t.Errorf("/version is missing %q: %#v", field, versionBody)
+		}
+	}
+
+	root := request(handler, http.MethodGet, "/", "")
+	for _, text := range []string{versionBody["app"], studentName, studentGroup, "Project 2", projectTitle} {
+		if !strings.Contains(root.Body.String(), text) {
+			t.Errorf("/ is missing %q", text)
+		}
+	}
+
+	reset := request(handler, http.MethodPost, "/reset", "")
+	if reset.Code != http.StatusNoContent || reset.Body.Len() != 0 {
+		t.Fatalf("/reset = (%d, %q), want 204 with no body", reset.Code, reset.Body.String())
+	}
+	if loaded := finance.NewStore(path); len(loaded.ListTransactions()) != 0 {
+		t.Fatalf("/reset left persisted transactions: %#v", loaded.ListTransactions())
+	}
+}
