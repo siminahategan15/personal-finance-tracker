@@ -34,8 +34,17 @@ type createTransactionRequest struct {
 	Category    string        `json:"category"`
 }
 
+type importTransactionsRequest struct {
+	CSV *string `json:"csv"`
+}
+
+type importTransactionsResponse struct {
+	Imported int                       `json:"imported"`
+	Rejected []finance.ImportRejection `json:"rejected"`
+}
+
 const (
-	studentName   = "Simina Hategan"
+	studentName   = "Hategan Simina"
 	studentGroup  = "dmwd"
 	projectTitle  = "Personal Finance Tracker"
 	projectNumber = 2
@@ -165,6 +174,32 @@ func newHandler(state *appState) http.Handler {
 			return filtered[i].ID > filtered[j].ID
 		})
 		writeJSON(w, http.StatusOK, filtered)
+	})
+
+	mux.HandleFunc("POST /transactions/import", func(w http.ResponseWriter, r *http.Request) {
+		var input importTransactionsRequest
+		if err := decodeJSON(r, &input); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+			return
+		}
+		if input.CSV == nil {
+			writeError(w, http.StatusBadRequest, "invalid_json", "csv must be a string")
+			return
+		}
+
+		transactions, rejected := finance.ParseCSV(*input.CSV)
+		imported := 0
+		for _, tx := range transactions {
+			if _, err := state.store.AddTransaction(tx); err != nil {
+				writeError(w, http.StatusInternalServerError, "storage_error", err.Error())
+				return
+			}
+			imported++
+		}
+		writeJSON(w, http.StatusOK, importTransactionsResponse{
+			Imported: imported,
+			Rejected: rejected,
+		})
 	})
 
 	mux.HandleFunc("POST /transactions", func(w http.ResponseWriter, r *http.Request) {

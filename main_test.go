@@ -156,6 +156,71 @@ func TestGetTransactionsRejectsInvalidDateRanges(t *testing.T) {
 	}
 }
 
+func TestImportTransactionsContinuesAfterMalformedRows(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "transactions.json")
+	handler := newHandler(&appState{store: finance.NewStore(path)})
+	response := request(handler, http.MethodPost, "/transactions/import", `{"csv":"date,amount,description\n2026-10-01,-0,10,coffee\n2026-13-45,xx,broken\n2026-10-03,-0.20,\"tea, green\""}`)
+	if response.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d: %s", response.Code, http.StatusOK, response.Body)
+	}
+
+	var result struct {
+		Imported int                       `json:"imported"`
+		Rejected []finance.ImportRejection `json:"rejected"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatalf("decode import response: %v", err)
+	}
+	if result.Imported != 2 {
+		t.Fatalf("imported = %d, want 2", result.Imported)
+	}
+	if len(result.Rejected) != 1 || result.Rejected[0].Line != 3 || result.Rejected[0].Reason == "" {
+		t.Fatalf("rejected = %#v, want malformed row at line 3 with reason", result.Rejected)
+	}
+
+	loaded := finance.NewStore(path).ListTransactions()
+	if len(loaded) != 2 || loaded[0].ID != 1 || loaded[1].ID != 2 {
+		t.Fatalf("persisted transactions = %#v, want two server-assigned IDs", loaded)
+	}
+	if loaded[0].Amount != -10 || loaded[1].Description != "tea, green" {
+		t.Fatalf("unexpected imported transactions: %#v", loaded)
+	}
+}
+
+func TestImportTransactionsRejectsInvalidJSON(t *testing.T) {
+	handler := testHandler(t)
+	for _, input := range []string{`{"csv":`, `{"csv":null}`, `{}`} {
+		response := request(handler, http.MethodPost, "/transactions/import", input)
+		if response.Code != http.StatusBadRequest {
+			t.Errorf("%s: status = %d, want %d: %s", input, response.Code, http.StatusBadRequest, response.Body)
+		}
+		var body map[string]string
+		if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode error response: %v", err)
+		}
+		if body["error"] == "" || body["message"] == "" {
+			t.Errorf("error response missing required fields: %#v", body)
+		}
+	}
+}
+
+func TestImportingSameCSVAgainCreatesAdditionalTransactions(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "transactions.json")
+	store := finance.NewStore(path)
+	handler := newHandler(&appState{store: store})
+	body := `{"csv":"date,amount,description\n2026-10-01,-1.00,Coffee"}`
+
+	for i := 0; i < 2; i++ {
+		response := request(handler, http.MethodPost, "/transactions/import", body)
+		if response.Code != http.StatusOK {
+			t.Fatalf("import %d status = %d, want %d: %s", i+1, response.Code, http.StatusOK, response.Body)
+		}
+	}
+	if got := len(finance.NewStore(path).ListTransactions()); got != 2 {
+		t.Fatalf("reimported CSV produced %d transactions, want 2", got)
+	}
+}
+
 func TestCommonRoutesAndResetContract(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "transactions.json")
 	store := finance.NewStore(path)
