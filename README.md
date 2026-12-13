@@ -5,6 +5,7 @@ A Go-based personal finance tracker service built as a small HTTP API for record
 ## Features
 
 - Add income and expense transactions with exact decimal amounts
+- Categorise transactions with ordered, user-defined description rules
 - List and view individual transactions
 - Delete transactions
 - Import CSV transactions while reporting invalid rows
@@ -36,6 +37,10 @@ curl -X POST http://localhost:8080/transactions/import \
   -H 'Content-Type: application/json' \
   -d '{"csv":"date,amount,description\n2026-11-01,2500.00,Monthly pay\n2026-11-02,-12.50,Lunch"}'
 
+curl -X PUT http://localhost:8080/rules \
+  -H 'Content-Type: application/json' \
+  -d '{"rules":[{"match":"coffee","category":"food"},{"match":"bus","category":"transport"}]}'
+
 curl http://localhost:8080/summary?month=2026-11
 ```
 
@@ -45,3 +50,9 @@ normalized to `YYYY-MM-DD`. The import response reports the number of imported
 rows and the line number and reason for each rejected row. Imports are not
 deduplicated: CSV rows have no stable transaction identifier, so importing the
 same file again creates another transaction for each valid row.
+
+Rules match case-insensitive substrings in transaction descriptions. The first
+matching rule wins. Transactions with an explicit category keep it; transactions
+without one use the matching rule or `uncategorised` when no rule matches.
+Rules are held in memory and are cleared by `POST /reset` or when the service
+restarts.

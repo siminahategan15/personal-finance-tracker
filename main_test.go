@@ -55,6 +55,94 @@ func TestPostTransactionAssignsIDAndDefaultsCategory(t *testing.T) {
 	}
 }
 
+func TestRulesRouteUpdatesOrderAndCategorisesTransactions(t *testing.T) {
+	handler := testHandler(t)
+	response := request(handler, http.MethodPut, "/rules", `{"rules":[
+		{"match":"coffee","category":"food"},
+		{"match":"coffee shop","category":"cafes"}
+	]}`)
+	if response.Code != http.StatusOK {
+		t.Fatalf("PUT /rules status = %d, want %d: %s", response.Code, http.StatusOK, response.Body)
+	}
+	var result struct {
+		Rules []finance.Rule `json:"rules"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatalf("decode rules response: %v", err)
+	}
+	if len(result.Rules) != 2 || result.Rules[0].Category != "food" || result.Rules[1].Category != "cafes" {
+		t.Fatalf("rules response did not preserve order: %#v", result.Rules)
+	}
+
+	created := request(handler, http.MethodPost, "/transactions", `{
+		"date":"2026-11-07",
+		"amount":"-0.10",
+		"description":"Coffee shop"
+	}`)
+	if created.Code != http.StatusCreated {
+		t.Fatalf("POST /transactions status = %d, want %d: %s", created.Code, http.StatusCreated, created.Body)
+	}
+	var transaction finance.Transaction
+	if err := json.Unmarshal(created.Body.Bytes(), &transaction); err != nil {
+		t.Fatalf("decode transaction: %v", err)
+	}
+	if transaction.Category != "food" {
+		t.Fatalf("category = %q, want first matching rule category food", transaction.Category)
+	}
+
+	imported := request(handler, http.MethodPost, "/transactions/import", `{"csv":"date,amount,description\n2026-11-08,-1.00,Coffee beans"}`)
+	if imported.Code != http.StatusOK {
+		t.Fatalf("POST /transactions/import status = %d, want %d: %s", imported.Code, http.StatusOK, imported.Body)
+	}
+	var list []finance.Transaction
+	listResponse := request(handler, http.MethodGet, "/transactions", "")
+	if err := json.Unmarshal(listResponse.Body.Bytes(), &list); err != nil {
+		t.Fatalf("decode transaction list: %v", err)
+	}
+	if len(list) != 2 || list[0].Category != "food" || list[1].Category != "food" {
+		t.Fatalf("manual and imported transactions did not use rules: %#v", list)
+	}
+
+	response = request(handler, http.MethodPut, "/rules", `{"rules":[{"match":"coffee","category":"drinks"}]}`)
+	if response.Code != http.StatusOK {
+		t.Fatalf("updating rules status = %d, want %d: %s", response.Code, http.StatusOK, response.Body)
+	}
+	updated := request(handler, http.MethodPost, "/transactions", `{
+		"date":"2026-11-09",
+		"amount":"-0.10",
+		"description":"Coffee"
+	}`)
+	if err := json.Unmarshal(updated.Body.Bytes(), &transaction); err != nil {
+		t.Fatalf("decode transaction after rule update: %v", err)
+	}
+	if transaction.Category != "drinks" {
+		t.Fatalf("updated category = %q, want drinks", transaction.Category)
+	}
+}
+
+func TestRulesRouteRejectsInvalidRequests(t *testing.T) {
+	handler := testHandler(t)
+	for _, body := range []string{
+		`{}`,
+		`{"rules":null}`,
+		`{"rules":[{"match":"coffee"}]}`,
+		`{"rules":[{"match":" ","category":"food"}]}`,
+		`{"rules":[{"match":"coffee","category":" "}]}`,
+	} {
+		response := request(handler, http.MethodPut, "/rules", body)
+		if response.Code != http.StatusBadRequest {
+			t.Errorf("%s: status = %d, want %d: %s", body, response.Code, http.StatusBadRequest, response.Body)
+		}
+		var errorBody map[string]string
+		if err := json.Unmarshal(response.Body.Bytes(), &errorBody); err != nil {
+			t.Fatalf("decode error response: %v", err)
+		}
+		if errorBody["error"] == "" || errorBody["message"] == "" {
+			t.Errorf("error response missing required fields: %#v", errorBody)
+		}
+	}
+}
+
 func TestPostTransactionRejectsInvalidRequests(t *testing.T) {
 	handler := testHandler(t)
 	tests := []struct {

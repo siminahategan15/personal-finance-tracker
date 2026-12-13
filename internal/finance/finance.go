@@ -98,6 +98,7 @@ type Summary struct {
 type Store struct {
 	mu           sync.Mutex
 	transactions []Transaction
+	rules        []Rule
 	filePath     string
 	nextID       int64
 }
@@ -205,11 +206,12 @@ func (s *Store) Reset() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	transactions, nextID := s.transactions, s.nextID
+	transactions, rules, nextID := s.transactions, s.rules, s.nextID
 	s.transactions = nil
+	s.rules = nil
 	s.nextID = 1
 	if err := s.saveLocked(); err != nil {
-		s.transactions, s.nextID = transactions, nextID
+		s.transactions, s.rules, s.nextID = transactions, rules, nextID
 		return err
 	}
 	return nil
@@ -255,9 +257,7 @@ func (s *Store) AddTransaction(tx Transaction) (Transaction, error) {
 	if tx.Amount == 0 {
 		return Transaction{}, errors.New("amount must not be zero")
 	}
-	if strings.TrimSpace(tx.Category) == "" {
-		return Transaction{}, errors.New("category is required")
-	}
+	tx.Category = strings.TrimSpace(tx.Category)
 	if strings.TrimSpace(tx.Description) == "" {
 		return Transaction{}, errors.New("description is required")
 	}
@@ -270,6 +270,9 @@ func (s *Store) AddTransaction(tx Transaction) (Transaction, error) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if strings.TrimSpace(tx.Category) == "" {
+		tx.Category = categorize(tx.Description, s.rules)
+	}
 	if s.nextID <= 0 {
 		return Transaction{}, errors.New("transaction ID space is exhausted")
 	}

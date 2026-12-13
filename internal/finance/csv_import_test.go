@@ -25,8 +25,8 @@ func TestParseCSVImportsRowsAndRejectsBadRows(t *testing.T) {
 	if transactions[2].Amount != 30 || transactions[2].Date != "2026-10-04" {
 		t.Fatalf("unexpected transaction after malformed row: %#v", transactions[2])
 	}
-	if transactions[0].Category != "uncategorised" {
-		t.Fatalf("missing category defaulted to %q, want uncategorised", transactions[0].Category)
+	if transactions[0].Category != "" {
+		t.Fatalf("missing category = %q, want empty for rule-based categorisation", transactions[0].Category)
 	}
 	if len(rejected) != 1 || rejected[0].Line != 4 {
 		t.Fatalf("rejections = %#v, want malformed row at line 4", rejected)

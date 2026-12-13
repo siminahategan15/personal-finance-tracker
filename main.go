@@ -43,6 +43,10 @@ type importTransactionsResponse struct {
 	Rejected []finance.ImportRejection `json:"rejected"`
 }
 
+type rulesRequest struct {
+	Rules *[]finance.Rule `json:"rules"`
+}
+
 const (
 	studentName   = "Hategan Simina"
 	studentGroup  = "dmwd"
@@ -130,6 +134,23 @@ func newHandler(state *appState) http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	})
 
+	mux.HandleFunc("PUT /rules", func(w http.ResponseWriter, r *http.Request) {
+		var input rulesRequest
+		if err := decodeJSON(r, &input); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+			return
+		}
+		if input.Rules == nil {
+			writeError(w, http.StatusBadRequest, "invalid_rules", "rules must be an array")
+			return
+		}
+		if err := state.store.SetRules(*input.Rules); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_rules", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string][]finance.Rule{"rules": state.store.Rules()})
+	})
+
 	mux.HandleFunc("GET /transactions", func(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query()
 		from, to := query.Get("from"), query.Get("to")
@@ -212,13 +233,9 @@ func newHandler(state *appState) http.Handler {
 			writeError(w, http.StatusBadRequest, "invalid_transaction", "date must be a valid date in YYYY-MM-DD format")
 			return
 		}
-		category := strings.TrimSpace(input.Category)
-		if category == "" {
-			category = "uncategorised"
-		}
 		tx, err := state.store.AddTransaction(finance.Transaction{
 			Amount:      input.Amount,
-			Category:    category,
+			Category:    input.Category,
 			Description: input.Description,
 			Date:        input.Date,
 		})

@@ -198,13 +198,9 @@ func transactionFromCSV(fields []string) (Transaction, error) {
 	if description == "" {
 		return Transaction{}, errors.New("description is required")
 	}
-	category := fields[3]
-	if category == "" {
-		category = "uncategorised"
-	}
 	return Transaction{
 		Amount:      amount,
-		Category:    category,
+		Category:    fields[3],
 		Description: description,
 		Date:        date,
 	}, nil
