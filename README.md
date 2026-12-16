@@ -2,6 +2,18 @@
 
 A Go-based personal finance tracker service built as a small HTTP API for recording income and expenses, calculating totals and reviewing monthly summaries.
 
+## Container image
+
+The published image is available from GitHub Container Registry:
+
+- Package page: https://github.com/siminahategan15/personal-finance-tracker/pkgs/container/personal-finance-tracker
+- Image: `ghcr.io/siminahategan15/personal-finance-tracker:latest`
+
+```bash
+docker pull ghcr.io/siminahategan15/personal-finance-tracker:latest
+docker run --rm -p 8080:8080 ghcr.io/siminahategan15/personal-finance-tracker:latest
+```
+
 ## Features
 
 - Add income and expense transactions with exact decimal amounts
