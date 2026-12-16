@@ -99,6 +99,7 @@ type Store struct {
 	mu           sync.Mutex
 	transactions []Transaction
 	rules        []Rule
+	budgets      map[string]Budget
 	filePath     string
 	nextID       int64
 }
@@ -206,12 +207,13 @@ func (s *Store) Reset() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	transactions, rules, nextID := s.transactions, s.rules, s.nextID
+	transactions, rules, budgets, nextID := s.transactions, s.rules, s.budgets, s.nextID
 	s.transactions = nil
 	s.rules = nil
+	s.budgets = nil
 	s.nextID = 1
 	if err := s.saveLocked(); err != nil {
-		s.transactions, s.rules, s.nextID = transactions, rules, nextID
+		s.transactions, s.rules, s.budgets, s.nextID = transactions, rules, budgets, nextID
 		return err
 	}
 	return nil

@@ -47,6 +47,11 @@ type rulesRequest struct {
 	Rules *[]finance.Rule `json:"rules"`
 }
 
+type budgetRequest struct {
+	Category     *string        `json:"category"`
+	MonthlyLimit *finance.Money `json:"monthly_limit"`
+}
+
 const (
 	studentName   = "Hategan Simina"
 	studentGroup  = "dmwd"
@@ -149,6 +154,24 @@ func newHandler(state *appState) http.Handler {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string][]finance.Rule{"rules": state.store.Rules()})
+	})
+
+	mux.HandleFunc("PUT /budgets", func(w http.ResponseWriter, r *http.Request) {
+		var input budgetRequest
+		if err := decodeJSON(r, &input); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+			return
+		}
+		if input.Category == nil || input.MonthlyLimit == nil {
+			writeError(w, http.StatusBadRequest, "invalid_budget", "category and monthly_limit are required")
+			return
+		}
+		budget, err := state.store.SetBudget(*input.Category, *input.MonthlyLimit)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_budget", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, budget)
 	})
 
 	mux.HandleFunc("GET /transactions", func(w http.ResponseWriter, r *http.Request) {
@@ -286,6 +309,20 @@ func newHandler(state *appState) http.Handler {
 			summary = state.store.SummaryWithCategory(month, category)
 		}
 		writeJSON(w, http.StatusOK, summary)
+	})
+
+	mux.HandleFunc("GET /reports/monthly", func(w http.ResponseWriter, r *http.Request) {
+		month := r.URL.Query().Get("month")
+		if !finance.ValidReportMonth(month) {
+			writeError(w, http.StatusBadRequest, "invalid_month", "month must be a valid month in YYYY-MM format")
+			return
+		}
+		report, err := state.store.MonthlyReport(month)
+		if err != nil {
+			writeError(w, http.StatusUnprocessableEntity, "unprocessable", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, report)
 	})
 
 	mux.HandleFunc("GET /categories", func(w http.ResponseWriter, r *http.Request) {

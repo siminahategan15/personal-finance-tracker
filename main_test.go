@@ -143,6 +143,110 @@ func TestRulesRouteRejectsInvalidRequests(t *testing.T) {
 	}
 }
 
+func TestBudgetsAndMonthlyReportRoutes(t *testing.T) {
+	store := finance.NewStore()
+	handler := newHandler(&appState{store: store})
+	for _, tx := range []finance.Transaction{
+		{Amount: 1000, Category: "salary", Description: "Pay", Date: "2026-10-01"},
+		{Amount: -10, Category: "food", Description: "Coffee", Date: "2026-10-02"},
+		{Amount: -20, Category: "food", Description: "Tea", Date: "2026-10-03"},
+		{Amount: -500, Category: "travel", Description: "Train", Date: "2026-11-01"},
+	} {
+		if _, err := store.AddTransaction(tx); err != nil {
+			t.Fatalf("AddTransaction: %v", err)
+		}
+	}
+
+	budgetResponse := request(handler, http.MethodPut, "/budgets", `{"category":"food","monthly_limit":"0.25"}`)
+	if budgetResponse.Code != http.StatusOK {
+		t.Fatalf("PUT /budgets status = %d, want %d: %s", budgetResponse.Code, http.StatusOK, budgetResponse.Body)
+	}
+	var budget finance.Budget
+	if err := json.Unmarshal(budgetResponse.Body.Bytes(), &budget); err != nil {
+		t.Fatalf("decode budget response: %v", err)
+	}
+	if budget.Category != "food" || budget.MonthlyLimit != 25 {
+		t.Fatalf("unexpected budget response: %#v", budget)
+	}
+
+	reportResponse := request(handler, http.MethodGet, "/reports/monthly?month=2026-10", "")
+	if reportResponse.Code != http.StatusOK {
+		t.Fatalf("GET /reports/monthly status = %d, want %d: %s", reportResponse.Code, http.StatusOK, reportResponse.Body)
+	}
+	var report finance.MonthlyReport
+	if err := json.Unmarshal(reportResponse.Body.Bytes(), &report); err != nil {
+		t.Fatalf("decode monthly report: %v", err)
+	}
+	if report.Month != "2026-10" || report.TotalIn != 1000 || report.TotalOut != -30 {
+		t.Fatalf("unexpected monthly totals: %#v", report)
+	}
+	if report.ByCategory["food"] != -30 || len(report.OverBudget) != 1 || report.OverBudget[0] != "food" {
+		t.Fatalf("unexpected category spending or over_budget: %#v", report)
+	}
+	var reportShape map[string]json.RawMessage
+	if err := json.Unmarshal(reportResponse.Body.Bytes(), &reportShape); err != nil {
+		t.Fatalf("decode monthly report shape: %v", err)
+	}
+	for _, field := range []string{"month", "total_in", "total_out", "by_category", "over_budget"} {
+		if _, ok := reportShape[field]; !ok {
+			t.Errorf("monthly report is missing %q: %#v", field, reportShape)
+		}
+	}
+	if string(reportShape["total_out"]) != `"-0.30"` {
+		t.Errorf("total_out JSON = %s, want %q", reportShape["total_out"], `"-0.30"`)
+	}
+
+	otherMonth := request(handler, http.MethodGet, "/reports/monthly?month=2026-11", "")
+	var november finance.MonthlyReport
+	if err := json.Unmarshal(otherMonth.Body.Bytes(), &november); err != nil {
+		t.Fatalf("decode November report: %v", err)
+	}
+	if november.TotalOut != -500 || november.TotalIn != 0 {
+		t.Fatalf("November report included transactions from another month: %#v", november)
+	}
+
+	reset := request(handler, http.MethodPost, "/reset", "")
+	if reset.Code != http.StatusNoContent {
+		t.Fatalf("POST /reset status = %d, want %d", reset.Code, http.StatusNoContent)
+	}
+	resetReport := request(handler, http.MethodGet, "/reports/monthly?month=2026-10", "")
+	if err := json.Unmarshal(resetReport.Body.Bytes(), &report); err != nil {
+		t.Fatalf("decode report after reset: %v", err)
+	}
+	if len(report.OverBudget) != 0 {
+		t.Fatalf("reset left budget state: %#v", report.OverBudget)
+	}
+}
+
+func TestBudgetAndMonthlyReportRoutesRejectInvalidInputs(t *testing.T) {
+	handler := testHandler(t)
+	for _, body := range []string{
+		`{}`,
+		`{"category":"food"}`,
+		`{"category":"food","monthly_limit":10}`,
+		`{"category":" ","monthly_limit":"10.00"}`,
+		`{"category":"food","monthly_limit":"0.00"}`,
+		`{"category":"food","monthly_limit":"-1.00"}`,
+	} {
+		response := request(handler, http.MethodPut, "/budgets", body)
+		if response.Code != http.StatusBadRequest {
+			t.Errorf("%s: status = %d, want %d: %s", body, response.Code, http.StatusBadRequest, response.Body)
+		}
+	}
+
+	for _, path := range []string{
+		"/reports/monthly",
+		"/reports/monthly?month=2026",
+		"/reports/monthly?month=2026-00",
+		"/reports/monthly?month=2026-13",
+	} {
+		response := request(handler, http.MethodGet, path, "")
+		if response.Code != http.StatusBadRequest {
+			t.Errorf("%s: status = %d, want %d: %s", path, response.Code, http.StatusBadRequest, response.Body)
+		}
+	}
+}
+
 func TestPostTransactionRejectsInvalidRequests(t *testing.T) {
 	handler := testHandler(t)
 	tests := []struct {

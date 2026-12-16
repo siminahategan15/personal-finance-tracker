@@ -6,6 +6,7 @@ A Go-based personal finance tracker service built as a small HTTP API for record
 
 - Add income and expense transactions with exact decimal amounts
 - Categorise transactions with ordered, user-defined description rules
+- Set monthly budgets per category and report when spending exceeds them
 - List and view individual transactions
 - Delete transactions
 - Import CSV transactions while reporting invalid rows
@@ -41,7 +42,11 @@ curl -X PUT http://localhost:8080/rules \
   -H 'Content-Type: application/json' \
   -d '{"rules":[{"match":"coffee","category":"food"},{"match":"bus","category":"transport"}]}'
 
-curl http://localhost:8080/summary?month=2026-11
+curl -X PUT http://localhost:8080/budgets \
+  -H 'Content-Type: application/json' \
+  -d '{"category":"food","monthly_limit":"300.00"}'
+
+curl "http://localhost:8080/reports/monthly?month=2026-11"
 ```
 
 CSV imports accept a `date,amount,description` header (or rows in that order
@@ -54,5 +59,7 @@ same file again creates another transaction for each valid row.
 Rules match case-insensitive substrings in transaction descriptions. The first
 matching rule wins. Transactions with an explicit category keep it; transactions
 without one use the matching rule or `uncategorised` when no rule matches.
-Rules are held in memory and are cleared by `POST /reset` or when the service
-restarts.
+The monthly report returns exact decimal-string totals, expense totals by
+category, and categories whose spending is greater than their budget. Budgets
+and rules are held in memory; they are cleared by `POST /reset` or when the
+service restarts.
