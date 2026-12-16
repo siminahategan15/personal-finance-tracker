@@ -10,6 +10,10 @@ RUN go test ./... \
 
 FROM gcr.io/distroless/base-debian12
 WORKDIR /app
+ARG COMMIT=dev
+ARG BUILT_AT
+ENV COMMIT=${COMMIT}
+ENV BUILT_AT=${BUILT_AT}
 COPY --from=build /out/personal-finance-tracker /app/personal-finance-tracker
 EXPOSE 8080
 ENTRYPOINT ["/app/personal-finance-tracker"]
