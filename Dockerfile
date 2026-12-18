@@ -4,6 +4,7 @@ WORKDIR /src
 COPY go.mod ./
 COPY internal ./internal
 COPY main.go ./
+COPY main_test.go ./
 
 RUN go test ./... \
     && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /out/personal-finance-tracker .
